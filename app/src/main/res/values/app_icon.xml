@@ -1,0 +1,5 @@
+<resources>
+    <color name="app_icon_background">#232323</color>
+    <color name="app_icon_stroke">#85E9ED</color>
+    <string name="app_icon_path" translatable="false">M11,31 L20,17 C25,9 40,15 34,25 L27,35 M17,32 L24,21 Q27,17 30,21</string>
+</resources>

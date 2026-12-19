@@ -1,0 +1,51 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- 移除 SDK 无线定位采集模块声明的 WiFi 配置权限，回放使用定位和模拟位置权限。 -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_MOCK_LOCATION"
+        tools:ignore="MockLocation,ProtectedPermissions" />
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 回放连接按 PendingIntent 的创建者核验身份，需要能看到发起连接的桌面应用。 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+    <permission android:name="${applicationId}.permission.REPLAY_CONTROL"
+        android:icon="@mipmap/ic_campus_badge" android:protectionLevel="signature" />
+    <uses-permission android:name="${applicationId}.permission.REPLAY_CONTROL" />
+    <application android:name=".RunApp" android:label="@string/app_name"
+        android:icon="@mipmap/ic_campus_run" android:roundIcon="@mipmap/ic_campus_run"
+        android:logo="@mipmap/ic_campus_badge"
+        android:allowBackup="false" android:enableOnBackInvokedCallback="true"
+        android:theme="@style/AppTheme">
+        <meta-data android:name="com.amap.api.v2.apikey" android:value="${amapAndroidKey}" />
+        <meta-data android:name="com.huawei.hms.client.appid" android:value="${hmsClientAppId}" />
+        <!-- 仅在用户启用华为融合定位并开始普通模式回放时初始化 AGConnect。 -->
+        <provider android:name="com.huawei.agconnect.core.provider.AGConnectInitializeProvider"
+            android:authorities="${applicationId}.AGCInitializeProvider" tools:node="remove" />
+        <meta-data android:name="xposedmodule" android:value="true" />
+        <meta-data android:name="xposedminversion" android:value="82" />
+        <meta-data android:name="xposeddescription" android:value="应用层回放 Android、高德和百度定位，系统框架可单独启用全机定位回放" />
+        <activity android:name=".MainActivity" android:exported="true"
+            android:icon="@mipmap/ic_campus_run" android:roundIcon="@mipmap/ic_campus_run"
+            android:launchMode="singleTop">
+            <intent-filter android:icon="@mipmap/ic_campus_run">
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <service android:name=".RunService" android:exported="false"
+            android:icon="@mipmap/ic_campus_badge"
+            android:foregroundServiceType="location" />
+    </application>
+</manifest>

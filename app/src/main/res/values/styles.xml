@@ -1,0 +1,35 @@
+<resources>
+    <bool name="light_system_bars">true</bool>
+    <style name="AppBase" parent="android:style/Theme.Material.Light.NoActionBar" />
+    <style name="AlertBase" parent="android:style/Theme.Material.Light.Dialog.Alert" />
+
+    <style name="AppTheme" parent="AppBase">
+        <item name="android:fontFamily">sans</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:windowBackground">@color/page</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_campus_run</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:windowLightStatusBar">@bool/light_system_bars</item>
+        <item name="android:windowLightNavigationBar">@bool/light_system_bars</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+        <item name="android:alertDialogTheme">@style/AppDialog</item>
+    </style>
+
+    <style name="RecordActionsMenu" parent="@android:style/Widget.Material.PopupMenu">
+        <item name="android:popupBackground">@drawable/record_actions_background</item>
+        <item name="android:popupElevation">8dp</item>
+        <item name="android:dropDownVerticalOffset">4dp</item>
+    </style>
+
+    <style name="AppDialog" parent="AlertBase">
+        <item name="android:dialogCornerRadius">24dp</item>
+        <item name="android:windowClipToOutline">true</item>
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorBackground">@color/surface</item>
+        <item name="android:textColorPrimary">@color/ink</item>
+        <item name="android:textColorSecondary">@color/muted</item>
+    </style>
+</resources>

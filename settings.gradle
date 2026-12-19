@@ -1,0 +1,24 @@
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+        exclusiveContent {
+            forRepository { maven { url = uri('https://developer.huawei.com/repo/') } }
+            filter { includeGroupByRegex 'com[.]huawei([.].*)?' }
+        }
+        exclusiveContent {
+            forRepository { maven { url = uri('https://api.xposed.info/') } }
+            filter { includeModule('de.robv.android.xposed', 'api') }
+        }
+    }
+}
+rootProject.name = 'CampusRun'
+include ':app'

@@ -1,0 +1,42 @@
+name: 同步正式版到 GitCode
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 要重试的正式版标签（如 v1.1.0）
+        type: string
+        required: true
+
+concurrency:
+  group: gitcode-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    if: >-
+      github.repository == 'zzydd/Fuck-Campus-Run' &&
+      ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 校验正式 APK 并发布 GitHub 更新清单
+        run: python3 .github/scripts/sync_release.py prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: 同步并回读 GitCode 发行版
+        run: python3 .github/scripts/sync_release.py mirror
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}

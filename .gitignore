@@ -1,0 +1,32 @@
+/.gradle/
+/.idea/
+/local.properties
+**/build/
+*.iml
+
+# 仅留在本机的开发附件、签名材料和打包产物
+/.codex-attachments/
+/KEY/
+/成品/
+/app/release/
+/app/debug/
+/keystore.properties
+/signing.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.apk
+*.aab
+*.apks
+*.idsig
+
+# 实录轨迹和本地数据库
+*.crun
+*.gpx
+*.db
+*.db-*
+*.sqlite
+*.sqlite3

@@ -1,0 +1,30 @@
+<resources>
+    <color name="page">#F5F5F5</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="ink">#202020</color>
+    <color name="muted">#626262</color>
+    <color name="accent">#006D78</color>
+    <color name="on_accent">#FFFFFF</color>
+    <color name="pale">#EFEFEF</color>
+    <color name="line">#DEDEDE</color>
+    <color name="menu_surface">#EAF2F3</color>
+    <color name="menu_outline">#B4C6C9</color>
+    <color name="input_outline">#929999</color>
+    <color name="range_error_surface">#FCEDEB</color>
+    <color name="range_error_outline">#E5B9B4</color>
+    <color name="range_error_text">#863D3A</color>
+    <color name="range_error_icon">#FF1738</color>
+    <color name="hero">#FFFFFF</color>
+    <color name="on_hero">#202020</color>
+    <color name="hero_muted">#626262</color>
+    <color name="highlight">#007482</color>
+    <color name="map_route">#148042</color>
+    <color name="map_finish">#CE3445</color>
+    <color name="map_position">#2179D6</color>
+    <color name="map_marker_outline">#FFFFFF</color>
+    <color name="plot">#F2F2F2</color>
+    <color name="grid">#DEDEDE</color>
+    <color name="halo">#4072DCE0</color>
+    <color name="track_rest">#D1D1D1</color>
+    <color name="ripple">#26006E79</color>
+</resources>
