@@ -115,9 +115,9 @@ adb shell dumpsys location
 
 维护者手动签名后，在 GitHub 创建与 APK 版本对应的 `v主版.次版.修订版` 标签，将一个正式 APK 和更新说明放入 Release 草稿，再发布为最新正式版。预发布不会触发同步。签名文件和密码只留在本机。
 
-工作流读取 APK 的包名、版本和签名，生成 `update.json` 并附到 GitHub Release。GitCode 拉取同名标签后，工作流将 APK 和清单上传到 GitCode，匿名下载校验通过后再标为最新版本。工作流仅分发已签名的文件，不编译应用。两站同步需要 GitHub Actions 中的仓库机密 `GITCODE_TOKEN`。
+工作流读取 APK 的包名、版本和签名，生成 `update.json` 并附到 GitHub Release。工作流仅分发已签名的文件，不编译应用。在 GitHub Actions 的仓库机密中配置 `GITCODE_TOKEN`，用于管理本仓库的发行版和上传附件。
 
-如果镜像延迟，在 GitCode 确认同名标签已出现后，进入 GitHub Actions →「同步正式版到 GitCode」→「Run workflow」，选择 `main`，填写原标签重试。已存在的同名附件会比对内容，内容不同则停止，不覆盖。
+工作流核对两站的同名标签。如果 GitCode 尚未拉取标签，会尝试只推送该标签，不改分支。令牌缺少 Git 写入权限时等待 Pull 镜像。标签一致后同步 APK 和清单，匿名下载校验通过后再标为最新版本。若需重试，在 GitHub Actions →「同步正式版到 GitCode」→「Run workflow」选择 `main`，填写原标签。重试会跳过内容相同的附件，遇到标签或附件冲突时停止，不覆盖。
 
 ## 第三方声明
 

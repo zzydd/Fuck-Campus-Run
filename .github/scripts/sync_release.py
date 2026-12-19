@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -135,25 +136,52 @@ def upload(tag, name, data, assets):
     raise SystemExit("未能匿名回读 GitCode 附件，请稍后重试")
 
 
+def tag_refs(host, tag):
+    listing = subprocess.check_output(["git", "ls-remote", f"https://{host}/{REPO}.git",
+                                       f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"], text=True, timeout=45)
+    return set(listing.splitlines())
+
+
+def ensure_tag(tag):
+    expected = tag_refs("github.com", tag)
+    require(expected, "GitHub 标签不存在")
+    current = tag_refs("gitcode.com", tag)
+    if not current:
+        token = os.environ.get("GITCODE_TOKEN")
+        require(token, "未配置 GitHub Actions Secret GITCODE_TOKEN")
+        print("GitCode 镜像尚未拉取本标签，仅同步该标签", flush=True)
+        ref = "refs/tags/" + tag
+        with tempfile.TemporaryDirectory() as folder:
+            git = ["git", "--git-dir", folder]
+            subprocess.run(["git", "init", "--bare", "--quiet", folder], check=True)
+            subprocess.run(git + ["fetch", "--quiet", "--no-tags", f"https://github.com/{REPO}.git", f"{ref}:{ref}"],
+                           check=True, timeout=75)
+            resolved = subprocess.check_output(git + ["rev-parse", ref], text=True).strip()
+            require(f"{resolved}\t{ref}" in expected, "拉取期间 GitHub 标签发生变化")
+            auth = base64.b64encode(("zzydd:" + token).encode()).decode()
+            result = subprocess.run(git + ["-c", "http.followRedirects=false",
+                                    "--config-env=http.https://gitcode.com/.extraHeader=RELEASE_AUTH",
+                                    "push", "--no-follow-tags", f"https://gitcode.com/{REPO}.git", f"{ref}:{ref}"],
+                                    env={**os.environ, "RELEASE_AUTH": "Authorization: Basic " + auth,
+                                         "GIT_TERMINAL_PROMPT": "0"}, capture_output=True, timeout=90)
+        if result.returncode:
+            print("标签推送未确认，继续等待 Pull 镜像", flush=True)
+        for attempt in range(20):
+            current = tag_refs("gitcode.com", tag)
+            if current:
+                break
+            time.sleep(12)
+    require(current, "GitCode 缺少标签，请检查镜像或令牌的仓库写入权限后重试")
+    require(current == expected, "两站版本标签不一致，未覆盖")
+
+
 def mirror(tag):
     release = github_release(tag)
     source = next(asset for asset in release["assets"] if asset["name"].lower().endswith(".apk"))
     manifest = json.loads(MANIFEST.read_bytes())
     require(manifest["fallbackUrl"] == source["browser_download_url"] and
             manifest["sha256"] == digest(APK.read_bytes()), "同步时 APK 已改变")
-    expected = subprocess.check_output(["git", "ls-remote", f"https://github.com/{REPO}.git",
-                                        f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"], text=True)
-    require(expected.strip(), "GitHub 标签不存在")
-    for attempt in range(26):
-        refs = subprocess.check_output(["git", "ls-remote", f"https://gitcode.com/{REPO}.git",
-                                        f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"], text=True)
-        if refs.strip():
-            require(set(expected.splitlines()) == set(refs.splitlines()), "两站版本标签不一致")
-            break
-        print("等待 GitCode 拉取同名标签", flush=True)
-        time.sleep(12)
-    else:
-        raise SystemExit("GitCode 标签尚未同步，Pull 镜像完成后可手动重试")
+    ensure_tag(tag)
     fields = {"name": release["name"] or tag, "body": release["body"] or ""}
     existing = gitcode(f"/releases/tags/{tag}", missing=True)
     if existing is None:
