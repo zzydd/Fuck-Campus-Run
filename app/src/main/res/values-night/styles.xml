@@ -1,0 +1,5 @@
+<resources>
+    <bool name="light_system_bars">false</bool>
+    <style name="AppBase" parent="android:style/Theme.Material.NoActionBar" />
+    <style name="AlertBase" parent="android:style/Theme.Material.Dialog.Alert" />
+</resources>
