@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -163,49 +164,50 @@ def upload(tag, name, data, assets):
     raise SystemExit("未能匿名回读 GitCode 附件，请稍后重试")
 
 
-def tag_commit(host, tag):
-    ref = f"refs/tags/{tag}"
+def remote_commit(host, ref):
     listing = subprocess.check_output(["git", "ls-remote", f"https://{host}/{REPO}.git",
                                        ref, ref + "^{}"], text=True, timeout=45)
     refs = {name: sha for sha, name in (line.split() for line in listing.splitlines())}
     return refs.get(ref + "^{}", refs.get(ref))
 
 
-def ensure_tag(tag):
-    expected = tag_commit("github.com", tag)
-    require(expected, "GitHub 标签不存在")
-    deadline = time.monotonic() + 75 * 60
-    delay = 15
-    while True:
-        current = tag_commit("gitcode.com", tag)
-        if current:
-            require(current == expected, "两站标签指向不同提交，未覆盖")
-            return expected
-        commit = gitcode(f"/commits/{expected}", missing=True)
-        if commit and commit.get("sha") == expected:
-            print(f"在 GitCode 创建标签 {tag} → {expected}", flush=True)
-            try:
-                gitcode("/tags", method="POST", payload={"refs": expected, "tag_name": tag})
-            except SystemExit:
-                if tag_commit("gitcode.com", tag) != expected:
-                    raise
-            for pause in (0, 2, 5, 10):
-                time.sleep(pause)
-                current = tag_commit("gitcode.com", tag)
-                if current:
-                    break
-            require(current == expected, "GitCode 新标签尚未指向指定提交，停止发布")
-            return expected
-        remaining = deadline - time.monotonic()
-        require(remaining > 0, "源码镜像尚未完成，请检查 Pull 镜像后重试")
-        print("等待 GitCode 拉取源码", flush=True)
-        time.sleep(min(remaining, delay))
-        delay = min(delay * 2, 120)
+def push_ref(source, ref):
+    token = os.environ.get("GITCODE_TOKEN")
+    require(token, "未配置 GitHub Actions Secret GITCODE_TOKEN")
+    auth = base64.b64encode(f"{REPO.split('/')[0]}:{token}".encode()).decode()
+    result = subprocess.run(
+        ["git", "--config-env=http.https://gitcode.com/.extraHeader=GITCODE_AUTH",
+         "-c", "http.followRedirects=false", "push", "--no-follow-tags",
+         f"https://gitcode.com/{REPO}.git", f"{source}:{ref}"],
+        env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GITCODE_AUTH": "Authorization: Basic " + auth},
+        capture_output=True, text=True, timeout=180)
+    if result.returncode:
+        reason = result.stderr.replace(auth, "***").replace(token, "***")
+        raise SystemExit(f"GitCode 推送 {ref} 失败，检查 Pull 镜像是否关闭以及令牌写权限：{reason[:600]}")
+
+
+def sync_ref(ref):
+    source = "HEAD" if ref == "refs/heads/main" else ref
+    expected = subprocess.check_output(["git", "rev-parse", "--verify", source + "^{commit}"], text=True).strip()
+    require(remote_commit("github.com", ref) == expected, f"GitHub {ref} 已变化，请重新运行")
+    current = remote_commit("gitcode.com", ref)
+    if current != expected:
+        require(not current or ref == "refs/heads/main", "两站标签指向不同提交，未覆盖")
+        push_ref(source, ref)
+        for pause in (0, 2, 5, 10):
+            time.sleep(pause)
+            if remote_commit("gitcode.com", ref) == expected:
+                break
+        else:
+            raise SystemExit(f"GitCode 尚未返回 {ref} 对应提交")
+    print(f"GitCode {ref} 已同步至 {expected}", flush=True)
+    return expected
 
 
 def mirror(tag):
-    target = ensure_tag(tag)
     release = github_release(tag)
+    ref = f"refs/tags/{tag}"
+    target = sync_ref(ref)
     sources = {asset["name"]: asset for asset in release["assets"]}
     manifest = json.loads(MANIFEST.read_bytes())
     require("update.json" in sources and any(asset["browser_download_url"] == manifest["fallbackUrl"]
@@ -231,7 +233,7 @@ def mirror(tag):
     data = MANIFEST.read_bytes()
     verify_asset(sources["update.json"], data)
     upload(tag, "update.json", data, assets)
-    require(tag_commit("gitcode.com", tag) == target == tag_commit("github.com", tag), "标签提交不匹配，停止同步")
+    require(remote_commit("gitcode.com", ref) == target == remote_commit("github.com", ref), "标签提交不匹配，停止同步")
     github_release(tag)
     if existing.get("release_status") != "latest" or any(existing.get(key) != value for key, value in fields.items()):
         gitcode(f"/releases/{tag}", method="PATCH", payload={**fields, "release_status": "latest"})
@@ -241,6 +243,9 @@ def mirror(tag):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "main":
+        sync_ref("refs/heads/main")
+        sys.exit(0)
     tag_name = os.environ["RELEASE_TAG"]
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag_name), "版本标签应为 v主版.次版.修订版")
     {"prepare": prepare, "mirror": mirror}[sys.argv[1]](tag_name)

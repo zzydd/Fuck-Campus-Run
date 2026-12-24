@@ -1,6 +1,8 @@
 name: 同步正式版到 GitCode
 
 on:
+  push:
+    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -11,7 +13,7 @@ on:
         required: true
 
 concurrency:
-  group: gitcode-release
+  group: gitcode-${{ github.event_name == 'push' && 'main' || 'release' }}
   cancel-in-progress: false
 
 permissions:
@@ -22,21 +24,29 @@ jobs:
     if: >-
       github.repository == 'zzydd/Fuck-Campus-Run' &&
       ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))
+      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 20
     env:
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: main
+          fetch-depth: 0
           persist-credentials: false
+      - name: 快进同步公开 main 到 GitCode
+        if: github.event_name == 'push'
+        run: python3 .github/scripts/sync_release.py main
+        env:
+          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
       - name: 校验正式 APK 并发布 GitHub 更新清单
+        if: github.event_name != 'push'
         run: python3 .github/scripts/sync_release.py prepare
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: 同步并回读 GitCode 发行版
+      - name: 同步标签、发布并回读 GitCode 发行版
+        if: github.event_name != 'push'
         run: python3 .github/scripts/sync_release.py mirror
         env:
           GH_TOKEN: ${{ github.token }}
