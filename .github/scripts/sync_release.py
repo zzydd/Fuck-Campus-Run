@@ -27,6 +27,26 @@ def require(condition, message):
         raise SystemExit(message)
 
 
+def http_failure(url, error):
+    endpoint = urlsplit(url)
+    if endpoint.hostname not in ("api.github.com", "api.gitcode.com"):
+        return f"{endpoint.hostname} 失败 (HTTP {error.code})"
+    description = f"{endpoint.hostname}{endpoint.path} 失败 (HTTP {error.code})"
+    try:
+        payload = json.loads(error.read(8192))
+    except (ValueError, OSError):
+        return description
+    if not isinstance(payload, dict):
+        return description
+    detail = " ".join(str(payload[key]) for key in ("code", "message", "msg", "error", "error_description", "errors")
+                      if payload.get(key))
+    for key in ("GH_TOKEN", "GITCODE_TOKEN"):
+        if os.environ.get(key):
+            detail = detail.replace(os.environ[key], "***")
+    detail = re.sub(r"https?://\S+|[A-Za-z0-9_=-]{32,}", "***", detail)
+    return (description + " " + " ".join(detail.split())[:300]).rstrip()
+
+
 def request(url, *, method="GET", data=None, headers=None, missing=False):
     require(urlsplit(url).scheme == "https", "仅允许 HTTPS")
     connection = Request(url, method=method, data=data)
@@ -40,13 +60,13 @@ def request(url, *, method="GET", data=None, headers=None, missing=False):
         except HTTPError as error:
             if missing and error.code == 404:
                 return None
-            reason = f"HTTP {error.code}"
+            reason = http_failure(url, error)
             retry = error.code in (429, 500, 502, 503, 504)
         except (URLError, TimeoutError, ConnectionError) as error:
-            reason = type(error).__name__
+            reason = f"{urlsplit(url).hostname} 失败 ({type(error).__name__})"
             retry = True
         if method != "GET" or not retry or attempt == 2:
-            raise SystemExit(f"{method} {urlsplit(url).hostname} 失败 ({reason})")
+            raise SystemExit(f"{method} {reason}")
         time.sleep(3 * (attempt + 1))
 
 
@@ -76,9 +96,12 @@ def verify_apk(path, tag):
 
 
 def github_release(tag):
-    release = json.loads(request(f"{GITHUB}/releases/tags/{tag}"))
+    headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"]}
+    release = json.loads(request(f"{GITHUB}/releases/tags/{tag}", headers=headers))
     require(not release["draft"] and not release["prerelease"] and release["tag_name"] == tag, "仅同步正式版")
-    require(json.loads(request(f"{GITHUB}/releases/latest"))["tag_name"] == tag, "只同步当前最新正式版，避免回退")
+    latest = json.loads(request(f"{GITHUB}/releases/latest", headers=headers))
+    require(latest["id"] == release["id"], "只同步当前最新正式版，避免回退")
+    require(all(asset["state"] == "uploaded" for asset in release["assets"]), "GitHub 附件尚未上传完成")
     return release
 
 
@@ -90,17 +113,22 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def verify_asset(asset, data):
+    name = asset["name"]
+    require(len(data) == asset["size"], f"GitHub 附件大小不匹配：{name}")
+    if asset.get("digest"):
+        require(asset["digest"] == "sha256:" + digest(data), f"GitHub 附件校验失败：{name}")
+
+
 def prepare(tag):
     release = github_release(tag)
-    assets = {asset["name"]: asset for asset in release["assets"] if asset["state"] == "uploaded"}
+    assets = {asset["name"]: asset for asset in release["assets"]}
     packages = [asset for name, asset in assets.items() if name.lower().endswith(".apk")]
     require(len(packages) == 1, "请先在 GitHub Release 上传一个正式 APK，再运行同步")
     asset = packages[0]
     apk = request(asset["browser_download_url"])
-    require(len(apk) == asset["size"], "GitHub APK 大小不匹配")
+    verify_asset(asset, apk)
     checksum = digest(apk)
-    if asset.get("digest"):
-        require(asset["digest"] == "sha256:" + checksum, "GitHub APK 校验失败")
     WORK.mkdir(parents=True, exist_ok=True)
     APK.write_bytes(apk)
     code, version = verify_apk(APK, tag)
@@ -129,7 +157,7 @@ def upload(tag, name, data, assets):
         remote = request(url, missing=True)
         if remote is not None:
             require(digest(remote) == digest(data), "GitCode 同名附件内容不符，未覆盖")
-            print(f"匿名回读通过: {len(data)} bytes sha256={digest(data)}")
+            print(f"匿名回读通过: {name} {len(data)} bytes sha256={digest(data)}")
             return
         time.sleep(5)
     raise SystemExit("未能匿名回读 GitCode 附件，请稍后重试")
@@ -143,7 +171,7 @@ def tag_commit(host, tag):
     return refs.get(ref + "^{}", refs.get(ref))
 
 
-def wait_for_source(tag):
+def ensure_tag(tag):
     expected = tag_commit("github.com", tag)
     require(expected, "GitHub 标签不存在")
     deadline = time.monotonic() + 75 * 60
@@ -155,7 +183,18 @@ def wait_for_source(tag):
             return expected
         commit = gitcode(f"/commits/{expected}", missing=True)
         if commit and commit.get("sha") == expected:
-            print("GitCode 已有对应源码，使用相同提交创建发行标签")
+            print(f"在 GitCode 创建标签 {tag} → {expected}", flush=True)
+            try:
+                gitcode("/tags", method="POST", payload={"refs": expected, "tag_name": tag})
+            except SystemExit:
+                if tag_commit("gitcode.com", tag) != expected:
+                    raise
+            for pause in (0, 2, 5, 10):
+                time.sleep(pause)
+                current = tag_commit("gitcode.com", tag)
+                if current:
+                    break
+            require(current == expected, "GitCode 新标签尚未指向指定提交，停止发布")
             return expected
         remaining = deadline - time.monotonic()
         require(remaining > 0, "源码镜像尚未完成，请检查 Pull 镜像后重试")
@@ -165,28 +204,34 @@ def wait_for_source(tag):
 
 
 def mirror(tag):
-    target = wait_for_source(tag)
+    target = ensure_tag(tag)
     release = github_release(tag)
-    source = next(asset for asset in release["assets"] if asset["name"].lower().endswith(".apk"))
+    sources = {asset["name"]: asset for asset in release["assets"]}
     manifest = json.loads(MANIFEST.read_bytes())
-    require(manifest["fallbackUrl"] == source["browser_download_url"] and
-            manifest["sha256"] == digest(APK.read_bytes()), "同步时 APK 已改变")
+    require("update.json" in sources and any(asset["browser_download_url"] == manifest["fallbackUrl"]
+                                             for asset in sources.values()), "同步时发行附件已改变")
     fields = {"name": release["name"] or tag, "body": release["body"] or ""}
     existing = gitcode(f"/releases/tags/{tag}", missing=True)
     if existing is None:
         existing = gitcode("/releases", method="POST", payload={
-            **fields, "tag_name": tag, "target_commitish": target, "release_status": "pre",
+            **fields, "tag_name": tag, "release_status": "pre",
         })
     require(existing and existing["tag_name"] == tag, "GitCode 发行版不匹配")
-    for delay in (0, 2, 5, 10):
-        time.sleep(delay)
-        current = tag_commit("gitcode.com", tag)
-        if current:
-            break
-    require(current == target == tag_commit("github.com", tag), "标签提交不匹配，停止同步")
     assets = existing.get("assets") or []
-    upload(tag, source["name"], APK.read_bytes(), assets)
-    upload(tag, "update.json", MANIFEST.read_bytes(), assets)
+    for name, source in sources.items():
+        if name == "update.json":
+            continue
+        if source["browser_download_url"] == manifest["fallbackUrl"]:
+            data = APK.read_bytes()
+            require(manifest["sha256"] == digest(data), "同步时 APK 已改变")
+        else:
+            data = request(source["browser_download_url"])
+        verify_asset(source, data)
+        upload(tag, name, data, assets)
+    data = MANIFEST.read_bytes()
+    verify_asset(sources["update.json"], data)
+    upload(tag, "update.json", data, assets)
+    require(tag_commit("gitcode.com", tag) == target == tag_commit("github.com", tag), "标签提交不匹配，停止同步")
     github_release(tag)
     if existing.get("release_status") != "latest" or any(existing.get(key) != value for key, value in fields.items()):
         gitcode(f"/releases/{tag}", method="PATCH", payload={**fields, "release_status": "latest"})

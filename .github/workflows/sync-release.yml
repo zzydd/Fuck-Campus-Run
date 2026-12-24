@@ -39,4 +39,5 @@ jobs:
       - name: 同步并回读 GitCode 发行版
         run: python3 .github/scripts/sync_release.py mirror
         env:
+          GH_TOKEN: ${{ github.token }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
