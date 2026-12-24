@@ -26,10 +26,12 @@ jobs:
       ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    env:
+    timeout-minutes: 12
+    outputs: &sync_outputs
+      retry: ${{ steps.publish.outputs.retry }}
+    env: &sync_env
       RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
-    steps:
+    steps: &sync_steps
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
           ref: main
@@ -46,8 +48,34 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - name: 同步标签、发布并回读 GitCode 发行版
+        id: publish
         if: github.event_name != 'push'
-        run: python3 .github/scripts/sync_release.py mirror
+        run: |
+          status=0
+          python3 .github/scripts/sync_release.py mirror || status=$?
+          if [[ "$status" == 75 && "$GITHUB_JOB" != final_retry ]]; then
+            echo "::warning::附件传输中断，切换到新的执行机继续同步"
+            echo "retry=true" >> "$GITHUB_OUTPUT"
+          else
+            exit "$status"
+          fi
         env:
           GH_TOKEN: ${{ github.token }}
           GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
+
+  retry:
+    needs: sync
+    if: needs.sync.outputs.retry == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    outputs: *sync_outputs
+    env: *sync_env
+    steps: *sync_steps
+
+  final_retry:
+    needs: retry
+    if: needs.retry.outputs.retry == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env: *sync_env
+    steps: *sync_steps

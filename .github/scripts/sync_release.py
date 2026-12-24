@@ -52,14 +52,14 @@ class UploadInterrupted(Exception):
     pass
 
 
-def request(url, *, method="GET", data=None, headers=None, missing=False, timeout=60):
+def request(url, *, method="GET", data=None, headers=None, missing=False):
     require(urlsplit(url).scheme == "https", "仅允许 HTTPS")
     connection = Request(url, method=method, data=data)
     for name, value in (headers or {}).items():
         connection.add_unredirected_header(name, value)
     for attempt in range(3):
         try:
-            with urlopen(connection, timeout=timeout) as response:
+            with urlopen(connection, timeout=60) as response:
                 require(urlsplit(response.url).scheme == "https", "下载被重定向到不安全的地址")
                 return response.read()
         except HTTPError as error:
@@ -71,8 +71,6 @@ def request(url, *, method="GET", data=None, headers=None, missing=False, timeou
             cause = getattr(error, "reason", error)
             reason = f"{urlsplit(url).hostname} 失败 ({type(cause).__name__})"
             retry = True
-        if method == "PUT" and retry:
-            raise UploadInterrupted(reason)
         if method != "GET" or not retry or attempt == 2:
             raise SystemExit(f"{method} {reason}")
         time.sleep(3 * (attempt + 1))
@@ -155,22 +153,34 @@ def prepare(tag):
     print(f"{tag} versionCode={code} size={len(apk)} sha256={checksum}")
 
 
+def put_file(ticket, data):
+    require(ticket and ticket.get("url") and ticket.get("headers"), "GitCode 未返回完整上传信息")
+    args = ["curl", "--disable", "--silent", "--proto", "=https", "--http1.1",
+            "--connect-timeout", "12", "--speed-limit", "131072", "--speed-time", "20",
+            "--max-time", "210", "--request", "PUT", "--header", "Expect:",
+            "--output", os.devnull, "--write-out", "%{http_code} %{size_upload} %{time_total} %{speed_upload}"]
+    for key, value in ticket["headers"].items():
+        args.extend(["--header", f"{key}: {value}"])
+    result = subprocess.run(args + ["--data-binary", "@-", "--url", ticket["url"]], input=data, capture_output=True)
+    status, sent, elapsed, speed = result.stdout.decode().split()
+    print(f"PUT HTTP {status} curl={result.returncode} 已发送 {sent}/{len(data)} bytes，"
+          f"用时 {elapsed}s，均速 {speed} B/s", flush=True)
+    if result.returncode or status in ("408", "429") or status.startswith("5"):
+        raise UploadInterrupted(f"GitCode 上传中断：HTTP {status} curl={result.returncode}")
+    require(status.startswith("2"), f"GitCode 拒绝上传：HTTP {status}")
+
+
 def upload(tag, name, data, assets):
-    for attempt in range(3):
-        if any(asset["name"] == name for asset in assets):
-            break
-        print(f"上传 {name} ({len(data)} bytes)，第 {attempt + 1} 次", flush=True)
+    if not any(asset["name"] == name for asset in assets):
+        print(f"上传 {name} ({len(data)} bytes)", flush=True)
         ticket = gitcode(f"/releases/{tag}/upload_url?file_name={quote(name, safe='')}")
-        require(ticket and ticket.get("url") and ticket.get("headers"), "GitCode 未返回完整上传信息")
         try:
-            request(ticket["url"], method="PUT", data=data, headers=ticket["headers"], timeout=300)
-            break
-        except UploadInterrupted as error:
-            print(f"{error}，重新核对 GitCode 附件列表", flush=True)
-            time.sleep(5 * (attempt + 1))
-            assets = gitcode(f"/releases/tags/{tag}").get("assets") or []
-            if attempt == 2 and not any(asset["name"] == name for asset in assets):
-                raise SystemExit(f"GitCode 上传失败：{name}，{error}") from None
+            put_file(ticket, data)
+        except UploadInterrupted:
+            time.sleep(5)
+            current = gitcode(f"/releases/tags/{tag}").get("assets") or []
+            if not any(asset["name"] == name for asset in current):
+                raise
     url = attachment(tag, name)
     for attempt in range(6):
         remote = request(url, missing=True)
@@ -179,7 +189,7 @@ def upload(tag, name, data, assets):
             print(f"匿名回读通过: {name} {len(data)} bytes sha256={digest(data)}")
             return
         time.sleep(5)
-    raise SystemExit("未能匿名回读 GitCode 附件，请稍后重试")
+    raise UploadInterrupted(f"未能匿名回读 GitCode 附件：{name}")
 
 
 def remote_commit(host, ref):
@@ -234,10 +244,15 @@ def mirror(tag):
     existing = gitcode(f"/releases/tags/{tag}", missing=True)
     if existing is None:
         existing = gitcode("/releases", method="POST", payload={
-            **fields, "tag_name": tag, "release_status": "pre",
+            **fields, "tag_name": tag, "release_status": "latest",
         })
     require(existing and existing["tag_name"] == tag, "GitCode 发行版不匹配")
+    if existing.get("release_status") != "latest" or any(existing.get(key) != value for key, value in fields.items()):
+        gitcode(f"/releases/{tag}", method="PATCH", payload={**fields, "release_status": "latest"})
     assets = existing.get("assets") or []
+    data = MANIFEST.read_bytes()
+    verify_asset(sources["update.json"], data)
+    upload(tag, "update.json", data, assets)
     for name, source in sources.items():
         if name == "update.json":
             continue
@@ -248,13 +263,8 @@ def mirror(tag):
             data = request(source["browser_download_url"])
         verify_asset(source, data)
         upload(tag, name, data, assets)
-    data = MANIFEST.read_bytes()
-    verify_asset(sources["update.json"], data)
-    upload(tag, "update.json", data, assets)
     require(remote_commit("gitcode.com", ref) == target == remote_commit("github.com", ref), "标签提交不匹配，停止同步")
     github_release(tag)
-    if existing.get("release_status") != "latest" or any(existing.get(key) != value for key, value in fields.items()):
-        gitcode(f"/releases/{tag}", method="PATCH", payload={**fields, "release_status": "latest"})
     latest = json.loads(request(GITCODE + "/releases/latest"))
     require(latest["tag_name"] == tag and not latest.get("prerelease"), "请核对 GitCode 最新正式版状态")
     print(f"同步完成: https://gitcode.com/{REPO}/releases/tag/{tag}")
@@ -266,4 +276,8 @@ if __name__ == "__main__":
         sys.exit(0)
     tag_name = os.environ["RELEASE_TAG"]
     require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag_name), "版本标签应为 v主版.次版.修订版")
-    {"prepare": prepare, "mirror": mirror}[sys.argv[1]](tag_name)
+    try:
+        {"prepare": prepare, "mirror": mirror}[sys.argv[1]](tag_name)
+    except UploadInterrupted as failure:
+        print(failure, flush=True)
+        sys.exit(75)
