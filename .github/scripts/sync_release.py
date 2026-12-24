@@ -48,24 +48,31 @@ def http_failure(url, error):
     return (description + " " + " ".join(detail.split())[:300]).rstrip()
 
 
-def request(url, *, method="GET", data=None, headers=None, missing=False):
+class UploadInterrupted(Exception):
+    pass
+
+
+def request(url, *, method="GET", data=None, headers=None, missing=False, timeout=60):
     require(urlsplit(url).scheme == "https", "仅允许 HTTPS")
     connection = Request(url, method=method, data=data)
     for name, value in (headers or {}).items():
         connection.add_unredirected_header(name, value)
     for attempt in range(3):
         try:
-            with urlopen(connection, timeout=60) as response:
+            with urlopen(connection, timeout=timeout) as response:
                 require(urlsplit(response.url).scheme == "https", "下载被重定向到不安全的地址")
                 return response.read()
         except HTTPError as error:
             if missing and error.code == 404:
                 return None
             reason = http_failure(url, error)
-            retry = error.code in (429, 500, 502, 503, 504)
+            retry = error.code in (408, 429, 500, 502, 503, 504)
         except (URLError, TimeoutError, ConnectionError) as error:
-            reason = f"{urlsplit(url).hostname} 失败 ({type(error).__name__})"
+            cause = getattr(error, "reason", error)
+            reason = f"{urlsplit(url).hostname} 失败 ({type(cause).__name__})"
             retry = True
+        if method == "PUT" and retry:
+            raise UploadInterrupted(reason)
         if method != "GET" or not retry or attempt == 2:
             raise SystemExit(f"{method} {reason}")
         time.sleep(3 * (attempt + 1))
@@ -149,10 +156,21 @@ def prepare(tag):
 
 
 def upload(tag, name, data, assets):
-    if not any(asset["name"] == name for asset in assets):
+    for attempt in range(3):
+        if any(asset["name"] == name for asset in assets):
+            break
+        print(f"上传 {name} ({len(data)} bytes)，第 {attempt + 1} 次", flush=True)
         ticket = gitcode(f"/releases/{tag}/upload_url?file_name={quote(name, safe='')}")
         require(ticket and ticket.get("url") and ticket.get("headers"), "GitCode 未返回完整上传信息")
-        request(ticket["url"], method="PUT", data=data, headers=ticket["headers"])
+        try:
+            request(ticket["url"], method="PUT", data=data, headers=ticket["headers"], timeout=300)
+            break
+        except UploadInterrupted as error:
+            print(f"{error}，重新核对 GitCode 附件列表", flush=True)
+            time.sleep(5 * (attempt + 1))
+            assets = gitcode(f"/releases/tags/{tag}").get("assets") or []
+            if attempt == 2 and not any(asset["name"] == name for asset in assets):
+                raise SystemExit(f"GitCode 上传失败：{name}，{error}") from None
     url = attachment(tag, name)
     for attempt in range(6):
         remote = request(url, missing=True)
