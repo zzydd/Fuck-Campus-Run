@@ -38,8 +38,8 @@ def http_failure(url, error):
         return description
     if not isinstance(payload, dict):
         return description
-    detail = " ".join(str(payload[key]) for key in ("code", "message", "msg", "error", "error_description", "errors")
-                      if payload.get(key))
+    fields = ("error_code_name", "error_message", "message", "error", "error_description", "errors")
+    detail = " ".join(str(payload[key]) for key in fields if payload.get(key))
     for key in ("GH_TOKEN", "GITCODE_TOKEN"):
         if os.environ.get(key):
             detail = detail.replace(os.environ[key], "***")
