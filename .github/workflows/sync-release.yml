@@ -11,10 +11,6 @@ on:
         description: 要重试的正式版标签（如 v1.1.0）
         type: string
         required: true
-      reset_122:
-        description: 仅清理本次已校验的 GitCode v1.2.2 测试标签
-        type: boolean
-        default: false
 
 concurrency:
   group: gitcode-${{ github.event_name == 'push' && 'main' || 'release' }}
@@ -24,41 +20,9 @@ permissions:
   contents: write
 
 jobs:
-  clear_test_tag:
-    if: >-
-      github.repository == 'zzydd/Fuck-Campus-Run' && github.actor == 'zzydd' &&
-      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
-      inputs.reset_122 && inputs.tag == 'v1.2.2'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-      - name: 仅清理已发布的 GitCode 测试标签 v1.2.2
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
-        working-directory: .github/scripts
-        run: |
-          python3 - <<'PY'
-          import sync_release as release
-          tag = "v1.2.2"
-          ref = "refs/tags/" + tag
-          commit = "a479ddcf388da5fc9b25a5dd52b0a10c7794fa17"
-          original = release.github_release(tag)
-          release.require(original["id"] == 496290387, "发行记录已变更")
-          release.require(release.remote_commit("gitcode.com", ref) == commit == release.remote_commit("github.com", ref), "标签已变更")
-          entry = release.gitcode("/releases/tags/" + tag)
-          names = {asset["name"] for asset in entry["assets"] if asset.get("type") == "attach"}
-          release.require(entry["target_commitish"] == commit and names == {"Fuck-Campus-Run-v1.2.2.apk", "update.json"}, "附件已变更")
-          release.gitcode("/tags/" + tag, method="DELETE")
-          PY
-
   sync:
     if: >-
-      github.repository == 'zzydd/Fuck-Campus-Run' && !inputs.reset_122 &&
+      github.repository == 'zzydd/Fuck-Campus-Run' &&
       ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
