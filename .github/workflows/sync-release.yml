@@ -11,10 +11,6 @@ on:
         description: 要重试的正式版标签（如 v1.1.0）
         type: string
         required: true
-      cleanup_versions:
-        description: 仅清理已下架的 v1.2.1 和 v1.2.2
-        type: boolean
-        default: false
 
 concurrency:
   group: gitcode-${{ github.event_name == 'push' && 'main' || 'release' }}
@@ -24,45 +20,9 @@ permissions:
   contents: write
 
 jobs:
-  cleanup_versions:
-    if: >-
-      github.repository == 'zzydd/Fuck-Campus-Run' && github.actor == 'zzydd' &&
-      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-      inputs.cleanup_versions && inputs.tag == 'v1.2.1,v1.2.2'
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
-        with:
-          persist-credentials: false
-      - name: 清理指定的两个 GitCode 发行标签
-        working-directory: .github/scripts
-        env:
-          GITCODE_TOKEN: ${{ secrets.GITCODE_TOKEN }}
-        run: |
-          python3 - <<'PY'
-          import sync_release as release
-          targets = {
-              "v1.2.1": "45de7f40c15672188de344768617a0e6452f0860",
-              "v1.2.2": "d71e2a363f60ba706dd36b5ef010abcfcffa074b",
-          }
-          for tag, commit in targets.items():
-              ref = "refs/tags/" + tag
-              release.require(not release.remote_commit("github.com", ref), "GitHub 已重新发布")
-              release.require(release.remote_commit("gitcode.com", ref) == commit, "GitCode 标签已变化")
-              entry = release.gitcode("/releases/tags/" + tag)
-              files = {asset["name"] for asset in entry["assets"] if asset["type"] == "attach"}
-              release.require(entry["target_commitish"] == commit and entry["tag_name"] == tag, "发行目标已变化")
-              release.require(files == {f"Fuck-Campus-Run-{tag}.apk", "update.json"}, "附件已变化")
-          for tag in targets:
-              release.gitcode("/tags/" + tag, method="DELETE")
-              print("已移除", tag)
-          PY
-
   sync:
     if: >-
-      github.repository == 'zzydd/Fuck-Campus-Run' && !inputs.cleanup_versions &&
+      github.repository == 'zzydd/Fuck-Campus-Run' &&
       ((github.event_name == 'release' && !github.event.release.prerelease && !github.event.release.draft) ||
       ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'))
     runs-on: ubuntu-24.04
