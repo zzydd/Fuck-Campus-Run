@@ -123,6 +123,19 @@ final class SimulationPage {
         bar.addView(percent);
         card.addView(bar);
 
+        String warning = s.systemWarning();
+        String hint = s.startHint();
+        if (warning != null) {
+            Ui.gap(card, 10);
+            TextView notice = Ui.text(a, warning, 14, R.color.range_error_text, false);
+            notice.setBackground(Ui.bg(a, R.color.range_error_surface, 10));
+            Ui.pad(notice, 12, 9);
+            card.addView(notice, Ui.MATCH, Ui.WRAP);
+        } else if (hint != null) {
+            Ui.gap(card, 10);
+            card.addView(Ui.text(a, hint, 14, R.color.muted, false), Ui.MATCH, Ui.WRAP);
+        }
+
         if (s.motionPreview() != null) {
             Ui.gap(card, 12);
             LinearLayout motion = Ui.row(a);

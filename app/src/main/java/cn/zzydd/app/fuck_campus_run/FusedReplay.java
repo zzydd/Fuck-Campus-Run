@@ -13,6 +13,8 @@ abstract class FusedReplay {
     private final String name, statusKey, tag;
     private boolean requested, active, pending, closing;
     private Location latest;
+    private Runnable firstResult;
+    private boolean firstRejected;
     private Runnable stopFinished;
     private long lastSentMs;
     private String error;
@@ -28,20 +30,26 @@ abstract class FusedReplay {
     abstract void setMockMode(boolean enable, Completion done);
     abstract void setMockLocation(Location point, Completion done);
 
-    boolean start() {
+    boolean start(Location first, Runnable onFirstResult) {
         lastSentMs = 0;
         error = null;
+        firstRejected = false;
         if (!available()) {
             error = "unavailable";
             return false;
         }
+        latest = new Location(first);
+        firstResult = onFirstResult;
         requested = true;
         dispatch();
         return true;
     }
 
+    boolean awaitingFirstWrite() { return firstResult != null; }
+    boolean rejectedFirstWrite() { return firstRejected; }
+
     void publish(Location point) {
-        if (!requested) return;
+        if (!requested || awaitingFirstWrite()) return;
         latest = new Location(point);
         dispatch();
     }
@@ -53,6 +61,7 @@ abstract class FusedReplay {
     void stop(Runnable finished) {
         if (finished != null) stopFinished = finished;
         requested = false;
+        firstResult = null;
         latest = null;
         closing = active || pending;
         dispatch();
@@ -62,6 +71,12 @@ abstract class FusedReplay {
         Runnable finished = stopFinished;
         stopFinished = null;
         if (finished != null) finished.run();
+    }
+
+    private void finishFirst() {
+        Runnable callback = firstResult;
+        firstResult = null;
+        if (callback != null) callback.run();
     }
 
     // 关闭必须等在途的开启或写入完成。快速重启时也先撤销上一轮测试模式。
@@ -101,8 +116,10 @@ abstract class FusedReplay {
             Completion done = (success, cause) -> {
                 pending = false;
                 if (!closing) {
-                    if (success) lastSentMs = point.getElapsedRealtimeMillis();
-                    else fail(name + "测试位置发布失败", cause);
+                    if (success) {
+                        lastSentMs = point.getElapsedRealtimeMillis();
+                        finishFirst();
+                    } else fail(name + "测试位置发布失败", cause);
                 }
                 dispatch();
             };
@@ -114,7 +131,12 @@ abstract class FusedReplay {
     private void fail(String reason, Exception cause) {
         requested = false;
         latest = null;
+        if (firstResult != null) {
+            firstRejected = true;
+            reason += "，已停止模拟";
+        }
         error = reason;
+        finishFirst();
         Log.w(tag, reason, cause);
         Toast.makeText(context, reason, Toast.LENGTH_LONG).show();
     }

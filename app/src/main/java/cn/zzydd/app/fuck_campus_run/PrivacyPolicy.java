@@ -20,7 +20,7 @@ final class PrivacyPolicy {
         Ui.pad(body, 24, 10);
         body.addView(Ui.text(a, "数据与地图", 16, R.color.ink, true));
         Ui.gap(body, 5);
-        SpannableStringBuilder privacy = new SpannableStringBuilder("轨迹与设置在本机处理和保存。启用谷歌或华为融合定位时，对应的设备服务会接收当前模拟坐标。开发者不接收您的轨迹。");
+        SpannableStringBuilder privacy = new SpannableStringBuilder("轨迹与设置在本机处理和保存。启用谷歌或华为融合定位时，对应的设备服务会接收当前模拟坐标。开发者不接收您的轨迹。同意后，应用启动时会向 GitCode 或 GitHub 检查更新。");
         link(privacy, "隐私详情", a::showPrivacyPolicy);
         paragraph(a, body, privacy);
         Ui.gap(body, 7);
@@ -51,6 +51,7 @@ final class PrivacyPolicy {
 
     static AlertDialog details(MainActivity a) {
         SpannableStringBuilder text = new SpannableStringBuilder(a.getText(R.string.privacy_policy_body));
+        text.append("\n\n").append(a.getText(R.string.privacy_updates));
         text.append("\n\n");
         link(text, AMAP_TITLE, () -> a.openWebLink(AMAP_URL));
         text.append("\n");

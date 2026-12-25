@@ -23,7 +23,7 @@ final class SettingsPage {
     private final RunApp app;
     SettingsPage(MainActivity activity) { a = activity; app = a.app; }
 
-    View show(boolean guidePermissions) {
+    View show() {
         a.heading("设置");
         a.body.setFocusableInTouchMode(true);
         LinearLayout settings = Ui.card(a, R.color.surface);
@@ -79,13 +79,17 @@ final class SettingsPage {
                 pick("外观模式", appearance, app.appearance(), app::setAppearance));
         a.body.addView(theme); Ui.gap(a.body, 15);
 
-        LinearLayout permissionCard = permissions(guidePermissions);
+        LinearLayout permissionCard = permissions();
         Ui.gap(a.body, 15);
         rootOptions();
         Ui.gap(a.body, 15);
         LinearLayout about = Ui.card(a, R.color.surface);
         Ui.pad(about, 18, 0);
         option(about, "作者个人主页", "查看", a::openAuthorProfile);
+        Ui.rule(about);
+        option(about, "检查更新", app.updates.checkLabel(), app.updates::checkManually).setTag(app.updates);
+        Ui.rule(about);
+        option(about, "程序发布页面", "查看", () -> a.openWebLink(UpdateClient.RELEASES));
         Ui.rule(about);
         option(about, "用户协议与隐私政策", "查看", a::showAgreement);
         Ui.rule(about);
@@ -94,16 +98,11 @@ final class SettingsPage {
         return permissionCard;
     }
 
-    private LinearLayout permissions(boolean guide) {
+    private LinearLayout permissions() {
         LinearLayout permissions = Ui.card(a, R.color.surface);
         permissions.addView(Ui.text(a, "权限设置", 20, R.color.ink, true));
-        if (guide) {
-            Ui.gap(permissions, 8);
-            permissions.addView(Ui.text(a, "录入和回放需要系统定位和精确位置。回放需要悬浮窗，普通模式还需模拟定位。电池优化和通知可按需设置。",
-                    15, R.color.muted, false));
-        }
-        for (Access access : new Access[]{Access.DEVICE, Access.LOCATION, Access.MOCK, Access.OVERLAY,
-                Access.BATTERY, Access.NOTICE}) {
+        for (Access access : new Access[]{Access.DEVICE, Access.LOCATION, Access.MOCK, Access.BATTERY,
+                Access.INSTALL, Access.OVERLAY, Access.NOTICE}) {
             Ui.gap(permissions, 3);
             permission(permissions, access);
             if (access != Access.NOTICE) Ui.rule(permissions);
@@ -295,8 +294,7 @@ final class SettingsPage {
         Ui.weighted(row, Ui.text(a, item.title, 16, R.color.ink, true));
         boolean granted = item.granted(a);
         // 系统电池优化名单与厂商省电策略可能独立，不能从前者推断后者。
-        String action = item == Access.BATTERY ? (granted ? "系统已豁免" : "去设置")
-                : (granted ? "已开启" : "去开启");
+        String action = granted ? "已开启" : (item == Access.BATTERY ? "去设置" : "去开启");
         row.setContentDescription(item.title + "，" + action + "。" + item.explanation);
         TextView state = Ui.text(a, action + "  ›", 16,
                 granted ? R.color.muted : R.color.accent, true);
@@ -306,16 +304,18 @@ final class SettingsPage {
         parent.addView(row);
     }
 
-    private void option(LinearLayout parent, String label, String value, Runnable click) {
+    private TextView option(LinearLayout parent, String label, String value, Runnable click) {
         LinearLayout row = Ui.row(a);
         row.setMinimumHeight(a.dp(52));
         Ui.weighted(row, Ui.text(a, label, 16, R.color.ink, false));
-        row.addView(Ui.text(a, click == null ? value : value + "  ›", 15, R.color.muted, true));
+        TextView action = Ui.text(a, click == null ? value : value + "  ›", 15, R.color.muted, true);
+        row.addView(action);
         if (click != null) {
             Ui.clickable(row, R.color.surface, 8);
             row.setOnClickListener(v -> click.run());
         }
         parent.addView(row);
+        return action;
     }
 
     private void pick(String title, String[] values, int current, java.util.function.IntConsumer done) {

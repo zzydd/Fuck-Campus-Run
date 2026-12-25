@@ -13,6 +13,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- 回放连接按 PendingIntent 的创建者核验身份，需要能看到发起连接的桌面应用。 -->
     <queries>
         <intent>
@@ -30,6 +31,10 @@
         android:theme="@style/AppTheme">
         <meta-data android:name="com.amap.api.v2.apikey" android:value="${amapAndroidKey}" />
         <meta-data android:name="com.huawei.hms.client.appid" android:value="${hmsClientAppId}" />
+        <provider android:name=".RunApp$UpdateProvider" android:authorities="${applicationId}.updates"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths" />
+        </provider>
         <!-- 仅在用户启用华为融合定位并开始普通模式回放时初始化 AGConnect。 -->
         <provider android:name="com.huawei.agconnect.core.provider.AGConnectInitializeProvider"
             android:authorities="${applicationId}.AGCInitializeProvider" tools:node="remove" />

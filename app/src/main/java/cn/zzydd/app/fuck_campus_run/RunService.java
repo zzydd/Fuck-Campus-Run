@@ -33,9 +33,13 @@ public final class RunService extends Service implements LocationListener {
     static final String END_RECORDING = "end_recording";
     static final String PREVIEW_KEY = "preview_key";
     static final String PROVIDER = "zzydd_run_replay";
+    private static final List<String> TEST_CHANNELS = List.of(LocationManager.GPS_PROVIDER,
+            LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER, PROVIDER);
+    private static final long START_TIMEOUT_MS = 5000;
     static final long RECORD_GPS_INTERVAL_MS = 0; // 准备页和正式录入都按设备实际输出接收 GPS。
     enum Phase {
-        IDLE("空闲"), RECORDING("正在录入"), READY("保持起点"), RUNNING("模拟中"), PAUSED("已暂停"), AT_END("保持终点");
+        IDLE("空闲"), RECORDING("正在录入"), PREPARING("正在确认起点"), READY("保持起点"),
+        RUNNING("模拟中"), PAUSED("已暂停"), AT_END("保持终点");
         final String title;
         Phase(String title) { this.title = title; }
     }
@@ -56,6 +60,7 @@ public final class RunService extends Service implements LocationListener {
     private ReplayEnvironment.Session environmentSession;
     private ReplayEnvironment environment;
     private ReplayLink.Publisher link;
+    private Toast systemNotice;
     private CoordinateConverter converter;
     private RunMotion motion;
     private RunMotion.State lastMotion;
@@ -63,6 +68,9 @@ public final class RunService extends Service implements LocationListener {
     private RunApp app;
     private LocationManager locations;
     private final List<String> testProviders = new ArrayList<>();
+    private final List<Location> startSamples = new ArrayList<>();
+    private long readyElapsed;
+    private final Runnable confirmStart = this::checkStart;
     private GoogleReplay google;
     private HuaweiReplay huawei;
     private boolean waitingForHuaweiStop;
@@ -92,7 +100,7 @@ public final class RunService extends Service implements LocationListener {
             return START_NOT_STICKY;
         }
         if (phase != Phase.IDLE) return START_NOT_STICKY;
-        if (!app.privacyAccepted()) {
+        if (!app.privacyAccepted() || app.updates.required()) {
             stopSelf(startId);
             return START_NOT_STICKY;
         }
@@ -105,7 +113,8 @@ public final class RunService extends Service implements LocationListener {
         mapBearing = Float.NaN;
         plan = null;
         title = intent.getStringExtra("name");
-        phase = recording ? Phase.RECORDING : Phase.READY;
+        boolean rootPlayback = !recording && app.rootMode();
+        phase = recording ? Phase.RECORDING : Phase.PREPARING;
         app.session = this;
         try {
             if (!recording) {
@@ -129,26 +138,19 @@ public final class RunService extends Service implements LocationListener {
             } else {
                 motion = new RunMotion(plan, mapBearing, app.value(RunApp.NumberOption.YAW_LIMIT),
                         (int) app.value(RunApp.NumberOption.YAW_INTERVAL));
-                if (app.rootMode()) {
+                if (rootPlayback) {
                     converter = TrackMaps.gpsConverter(this);
-                    link = new ReplayLink.Publisher(this, app.appLayer(), app.systemLayer());
-                } else {
-                    openTestProviders();
-                    if (app.googleFused()) {
-                        google = app.googleReplay;
-                        if (!google.start()) message("Google Play 服务不可用");
-                    }
-                    if (app.huaweiFused()) {
-                        huawei = app.huaweiReplay;
-                        huawei.start();
-                    }
+                    link = new ReplayLink.Publisher(this, app.appLayer(), app.systemLayer(), this::onLinkChanged);
+                    if (link.startConfirmed()) phase = Phase.READY;
                 }
                 environmentSession = new ReplayEnvironment.Session();
                 openedElapsed = SystemClock.elapsedRealtime();
+                readyElapsed = openedElapsed;
                 heldPosition = plan.waitingAt(0);
                 publish(heldPosition, openedElapsed);
                 controls = new FloatingControls(this);
                 controls.show();
+                if (!rootPlayback) clock.post(confirmStart);
                 clock.postDelayed(tick, nextHoldDelayMs());
             }
             keepSessionScreenOn();
@@ -169,35 +171,120 @@ public final class RunService extends Service implements LocationListener {
         screenLock.acquire();
     }
 
-    // 外部地图可能在静止时选择网络或融合定位。先接好这些通道，再向它们发布同一帧。
-    private void openTestProviders() {
-        for (String name : List.of(PROVIDER, LocationManager.GPS_PROVIDER,
-                LocationManager.NETWORK_PROVIDER, LocationManager.FUSED_PROVIDER)) {
+    private void openTestProviders(Location fix, Track.Fix origin, RadioLocation.Frame radio) {
+        List<ProviderProperties> settings = new ArrayList<>();
+        for (String name : TEST_CHANNELS) {
+            startSamples.add(ReplayFrame.forProvider(fix, origin, radio, name));
             ProviderProperties original = locations.hasProvider(name) ? locations.getProviderProperties(name) : null;
             ProviderProperties.Builder properties = original != null ? new ProviderProperties.Builder(original)
                     : new ProviderProperties.Builder().setAccuracy(ProviderProperties.ACCURACY_FINE)
                     .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
                     .setHasSatelliteRequirement(LocationManager.GPS_PROVIDER.equals(name))
                     .setHasNetworkRequirement(LocationManager.NETWORK_PROVIDER.equals(name));
-            locations.addTestProvider(name, properties.setHasAltitudeSupport(true)
+            settings.add(properties.setHasAltitudeSupport(true)
                     .setHasSpeedSupport(true).setHasBearingSupport(true).build());
+        }
+        for (int index = 0; index < startSamples.size(); index++) {
+            Location sample = startSamples.get(index);
+            String name = sample.getProvider();
+            locations.addTestProvider(name, settings.get(index));
             testProviders.add(name);
             locations.setTestProviderEnabled(name, true);
+            locations.setTestProviderLocation(name, sample);
         }
         locations.requestLocationUpdates(LocationManager.GPS_PROVIDER, 0, 0, this, Looper.getMainLooper());
         subscribed = true;
+        Location fused = startSamples.get(TEST_CHANNELS.indexOf(LocationManager.FUSED_PROVIDER));
+        if (app.googleFused()) {
+            google = app.googleReplay;
+            if (!google.start(fused, () -> clock.post(confirmStart))) message("Google Play 服务不可用");
+        }
+        if (app.huaweiFused()) {
+            huawei = app.huaweiReplay;
+            huawei.start(fused, () -> clock.post(confirmStart));
+        }
+    }
+
+    private String pendingProvider() {
+        for (Location sample : startSamples) {
+            Location cached = locations.getLastKnownLocation(sample.getProvider());
+            if (cached == null || !cached.isMock() || !sample.getProvider().equals(cached.getProvider())
+                    || cached.getElapsedRealtimeNanos() != sample.getElapsedRealtimeNanos()
+                    || cached.distanceTo(sample) > 0.5f) return sample.getProvider();
+        }
+        return null;
+    }
+
+    private void checkStart() {
+        clock.removeCallbacks(confirmStart);
+        if (link != null) {
+            updateRootStatus();
+            return;
+        }
+        if (phase != Phase.PREPARING) return;
+        if ((google != null && google.rejectedFirstWrite()) || (huawei != null && huawei.rejectedFirstWrite())) {
+            closeSession();
+            return;
+        }
+        String pending = google != null && google.awaitingFirstWrite() ? "Google" :
+                huawei != null && huawei.awaitingFirstWrite() ? "华为" : null;
+        boolean awaitingSdk = pending != null;
+        try {
+            if (!awaitingSdk) pending = pendingProvider();
+        } catch (SecurityException | IllegalArgumentException error) {
+            message("无法确认系统测试位置，模拟已停止");
+            closeSession();
+            return;
+        }
+        if (pending != null) {
+            long remaining = START_TIMEOUT_MS - (SystemClock.elapsedRealtime() - openedElapsed);
+            if (remaining > 0) {
+                clock.postDelayed(confirmStart, awaitingSdk ? remaining : Math.min(remaining, 100));
+            } else {
+                message(pending + " 未确认模拟起点，已停止模拟");
+                closeSession();
+            }
+            return;
+        }
+        markReady();
+    }
+
+    private void markReady() {
+        readyElapsed = SystemClock.elapsedRealtime();
+        startSamples.clear();
+        phase = Phase.READY;
+        observe(heldPosition.fix());
+        controls.update();
+        app.changed();
+    }
+
+    private void writeSample(Location sample) {
+        locations.setTestProviderLocation(sample.getProvider(), sample);
+        if (LocationManager.FUSED_PROVIDER.equals(sample.getProvider())) {
+            if (google != null) google.publish(sample);
+            if (huawei != null) huawei.publish(sample);
+        }
     }
 
     private void publish(ReplayPlan.Position position, long sampledAtMs) {
+        long wallTime = System.currentTimeMillis() - (SystemClock.elapsedRealtime() - sampledAtMs);
+        if (phase == Phase.PREPARING && !startSamples.isEmpty()) {
+            for (Location sample : startSamples) {
+                sample.setTime(wallTime);
+                sample.setElapsedRealtimeNanos(sampledAtMs * 1_000_000L);
+                writeSample(sample);
+            }
+            lastPublishedMs = sampledAtMs;
+            return;
+        }
         Location fix = new Location(LocationManager.GPS_PROVIDER);
         fix.setLatitude(position.fix().lat());
         fix.setLongitude(position.fix().lon());
-        long dispatchLagMs = SystemClock.elapsedRealtime() - sampledAtMs;
-        fix.setTime(System.currentTimeMillis() - dispatchLagMs);
+        fix.setTime(wallTime);
         fix.setElapsedRealtimeNanos(sampledAtMs * 1_000_000L);
         boolean root = link != null;
         environment = environmentSession.at(app, root, sampledAtMs - openedElapsed);
-        long timeMs = phase == Phase.READY ? 0 : position.fix().timeMs();
+        long timeMs = atStart() ? 0 : position.fix().timeMs();
         lastMotion = motion.advance(timeMs, sampledAtMs, position.speed(), position.bearing(),
                 phase == Phase.RUNNING ? schedule.nextMs : timeMs);
         fix.setAccuracy(environment.accuracy());
@@ -212,14 +299,10 @@ public final class RunService extends Service implements LocationListener {
             observe(position.fix());
             LatLng map = TrackMaps.convert(converter, fix.getLatitude(), fix.getLongitude());
             link.publish(new ReplayFrame(fix, map.latitude, map.longitude, lastMotion, origin, environment, radio));
-        }
-        for (String name : testProviders) {
-            Location sample = ReplayFrame.forProvider(fix, origin, radio, name);
-            locations.setTestProviderLocation(name, sample);
-            if (LocationManager.FUSED_PROVIDER.equals(name)) {
-                if (google != null) google.publish(sample);
-                if (huawei != null) huawei.publish(sample);
-            }
+        } else if (phase == Phase.PREPARING) {
+            openTestProviders(fix, origin, radio);
+        } else {
+            for (String name : testProviders) writeSample(ReplayFrame.forProvider(fix, origin, radio, name));
         }
         lastRadio = radio;
         lastPublishedMs = sampledAtMs;
@@ -227,9 +310,43 @@ public final class RunService extends Service implements LocationListener {
 
     RunMotion.State motionPreview() { return link == null ? lastMotion : null; }
 
+    String systemWarning() { return link == null ? null : link.systemWarning(); }
+
+    String startHint() {
+        if (phase != Phase.PREPARING || link == null || link.startConfirmed()) return null;
+        return link.waitingForSystem() ? "等待系统层确认首次位置发布。" : "等待应用首次定位。请打开需要定位的应用。";
+    }
+
+    private void onLinkChanged() {
+        clock.removeCallbacks(confirmStart);
+        clock.post(confirmStart);
+    }
+
+    private void updateRootStatus() {
+        String warning = systemWarning();
+        if (warning != null && systemNotice == null) {
+            systemNotice = Toast.makeText(this, warning, Toast.LENGTH_LONG);
+            systemNotice.show();
+        } else if (warning == null && systemNotice != null) {
+            systemNotice.cancel();
+        }
+        if (phase == Phase.PREPARING && link.startConfirmed()) {
+            markReady();
+            return;
+        }
+        if (phase == Phase.READY && !link.startConfirmed()) {
+            phase = Phase.PREPARING;
+            heldPosition = plan.waitingAt(0);
+            controls.update();
+        }
+        app.changed();
+    }
+
     @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
         out.println("phase=" + phase + " rootMode=" + app.rootMode());
         out.println("providers=" + String.join(",", testProviders) + " elapsedRealtimeMs=" + lastPublishedMs);
+        if (plan != null) out.println("startConfirmedMs="
+                + (phase == Phase.PREPARING ? "pending" : readyElapsed - openedElapsed));
         if (schedule != null) out.println("publishHz=" +
                 (schedule.intervalMs == 0 ? "default" : 1000 / schedule.intervalMs));
         if (link != null) {
@@ -339,6 +456,7 @@ public final class RunService extends Service implements LocationListener {
 
     void play() {
         if (phase != Phase.READY && phase != Phase.PAUSED) return;
+        if (phase == Phase.READY && link != null && !link.startConfirmed()) return;
         if (phase == Phase.READY) startOffsetMeters = heldPosition.meters();
         schedule.nextMs = frozenMs;
         runningSince = SystemClock.elapsedRealtime();
@@ -354,8 +472,10 @@ public final class RunService extends Service implements LocationListener {
         transition();
     }
 
+    private boolean atStart() { return phase == Phase.READY || phase == Phase.PREPARING; }
+
     private long nextHoldDelayMs() {
-        long interval = schedule.holdInterval(phase == Phase.READY);
+        long interval = schedule.holdInterval(atStart());
         return interval - (SystemClock.elapsedRealtime() - lastPublishedMs) % interval;
     }
 
@@ -384,9 +504,9 @@ public final class RunService extends Service implements LocationListener {
             } else {
                 long sampledAt = SystemClock.elapsedRealtime();
                 // 待命、暂停和终点按上一帧校时，避免发布耗时逐帧累积。
-                if (!phaseChanged) sampledAt -= (sampledAt - lastPublishedMs) % schedule.holdInterval(phase == Phase.READY);
+                if (!phaseChanged) sampledAt -= (sampledAt - lastPublishedMs) % schedule.holdInterval(atStart());
                 if (phase == Phase.READY) {
-                    heldPosition = plan.waitingAt(sampledAt - openedElapsed);
+                    heldPosition = plan.waitingAt(Math.max(0, sampledAt - readyElapsed));
                 }
                 publish(heldPosition, sampledAt);
             }
@@ -445,6 +565,12 @@ public final class RunService extends Service implements LocationListener {
 
     private void release() {
         clock.removeCallbacks(tick);
+        clock.removeCallbacks(confirmStart);
+        startSamples.clear();
+        if (systemNotice != null) {
+            systemNotice.cancel();
+            systemNotice = null;
+        }
         if (link != null) {
             link.close();
             link = null;

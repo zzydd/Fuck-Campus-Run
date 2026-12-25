@@ -35,11 +35,11 @@ public final class MainActivity extends Activity {
     long detailId;
     private long pendingExportId;
     private String pendingMode;
-    private boolean resumed, continueAfterGrant;
+    private boolean resumed, continueAfterGrant, checkUpdatesOnResume;
     private Access waitingForSettings;
     private Access explainingAccess;
-    private AlertDialog accessDialog, privacyDialog, policyDetails, firstGuideDialog, frameworkDialog;
-    private boolean guidePermissions, pendingPermissionScroll;
+    private AlertDialog accessDialog, privacyDialog, policyDetails, permissionGuideDialog, frameworkDialog;
+    private boolean pendingPermissionScroll;
     private String pendingName;
     private String pendingPreviewKey;
     private boolean recalculateOnEntry;
@@ -59,6 +59,7 @@ public final class MainActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         app = (RunApp)getApplication();
+        checkUpdatesOnResume = state == null;
         tab = state == null ? getIntent().getIntExtra("tab", recordingSession() == null ? 0 : 1) : state.getInt("tab");
         recalculateOnEntry = state == null && !getIntent().hasExtra("tab");
         if (state != null) {
@@ -70,7 +71,6 @@ public final class MainActivity extends Activity {
             pendingName = state.getString("name");
             pendingPreviewKey = state.getString("previewKey");
             continueAfterGrant = state.getBoolean("continueAfterGrant");
-            guidePermissions = state.getBoolean("guidePermissions");
             pendingPermissionScroll = state.getBoolean("pendingPermissionScroll");
             if (state.containsKey("settingsAccess")) waitingForSettings = Access.valueOf(state.getString("settingsAccess"));
             if (state.containsKey("explainAccess")) explainingAccess = Access.valueOf(state.getString("explainAccess"));
@@ -109,6 +109,8 @@ public final class MainActivity extends Activity {
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        if (Intent.ACTION_MAIN.equals(intent.getAction()) && intent.hasCategory(Intent.CATEGORY_LAUNCHER))
+            checkUpdatesOnResume = true;
         if (Intent.ACTION_MAIN.equals(intent.getAction()) &&
                 (pendingMode != null || waitingForSettings != null || explainingAccess != null)) {
             recalculateOnEntry = false;
@@ -116,7 +118,7 @@ public final class MainActivity extends Activity {
         }
         recalculateOnEntry = Intent.ACTION_MAIN.equals(intent.getAction());
         tab = intent.getIntExtra("tab", recordingPage != null ? 1 : 0);
-        if (tab != 2) { guidePermissions = false; pendingPermissionScroll = false; }
+        if (tab != 2) pendingPermissionScroll = false;
         detailId = 0;
         pendingMode = null;
     }
@@ -161,7 +163,6 @@ public final class MainActivity extends Activity {
         state.putString("pending", pendingMode); state.putString("name", pendingName);
         state.putString("previewKey", pendingPreviewKey);
         state.putBoolean("continueAfterGrant", continueAfterGrant);
-        state.putBoolean("guidePermissions", guidePermissions);
         state.putBoolean("pendingPermissionScroll", pendingPermissionScroll);
         if (waitingForSettings != null) state.putString("settingsAccess", waitingForSettings.name());
         if (explainingAccess != null) state.putString("explainAccess", explainingAccess.name());
@@ -188,20 +189,22 @@ public final class MainActivity extends Activity {
         privacyDialog.setOnDismissListener(d -> privacyDialog = null);
     }
 
-    private void showFirstPermissionGuide() {
-        if (firstGuideDialog != null) return;
-        firstGuideDialog = new AlertDialog.Builder(this).setTitle("请先授予相关权限")
-                .setMessage("本程序需要相关权限才能运行，请先前往设置页授予相关权限")
+    private void showPermissionGuide() {
+        if (permissionGuideDialog != null) return;
+        boolean updated = app.firstGuideDone();
+        permissionGuideDialog = new AlertDialog.Builder(this)
+                .setTitle(updated ? "权限设置更新" : "请先授予相关权限")
+                .setMessage(updated ? "本次更新增加了几个新的权限请求\n建议转到设置进行授权"
+                        : "本程序需要相关权限才能运行，请先前往设置页授予相关权限")
                 .setCancelable(false)
-                .setNegativeButton("稍后再说", (d, w) -> finishFirstGuide(false))
-                .setPositiveButton("前往设置", (d, w) -> finishFirstGuide(true)).show();
-        firstGuideDialog.setOnDismissListener(d -> firstGuideDialog = null);
+                .setNegativeButton("稍后再说", (d, w) -> finishPermissionGuide(false))
+                .setPositiveButton("前往设置", (d, w) -> finishPermissionGuide(true)).show();
+        permissionGuideDialog.setOnDismissListener(d -> permissionGuideDialog = null);
     }
 
-    private void finishFirstGuide(boolean goToSettings) {
-        app.completeFirstGuide();
+    private void finishPermissionGuide(boolean goToSettings) {
+        app.completePermissionGuide();
         tab = goToSettings ? 2 : 0;
-        guidePermissions = goToSettings;
         pendingPermissionScroll = goToSettings;
         detailId = 0;
         pendingMode = null;
@@ -225,16 +228,17 @@ public final class MainActivity extends Activity {
             app.recalculatePreview();
         }
         recalculateOnEntry = false;
-        if (!app.firstGuideDone()) {
+        if (app.needsPermissionGuide()) {
             render();
             if (pagePreview != null) pagePreview.resume();
-            showFirstPermissionGuide();
+            showPermissionGuide();
             return;
         }
         app.onSessionChanged = () -> {
             if (app.session == null && (app.preview() == null ||
                     !app.preview().plan().settings.equals(app.simulationSettings()))) app.recalculatePreview();
             render();
+            app.updates.present(this);
         };
         app.onTracksChanged = () -> { if (tab != 2) render(); };
         app.onReplayPosition = this::updateReplayCursor;
@@ -253,10 +257,24 @@ public final class MainActivity extends Activity {
             if (recordingPage != null && recordingSession() != null) requestRecordingExit(true);
         }
         timer.post(liveTick);
+        app.updates.resume(this, checkUpdatesOnResume);
+        checkUpdatesOnResume = false;
+    }
+
+    boolean canShowUpdate(boolean required) {
+        if (!resumed || isFinishing() || isDestroyed()) return false;
+        return required || hasWindowFocus() && app.session == null && !app.startingService && recordingPage == null
+                && pendingMode == null && waitingForSettings == null && explainingAccess == null;
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus && app != null) app.updates.present(this);
     }
 
     @Override protected void onPause() {
         resumed = false;
+        app.updates.pause(this);
         rememberScroll();
         if (recordingPage != null) recordingPage.map.pause();
         if (pagePreview != null) pagePreview.pause();
@@ -268,7 +286,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        if (firstGuideDialog != null) firstGuideDialog.dismiss();
+        if (permissionGuideDialog != null) permissionGuideDialog.dismiss();
         if (policyDetails != null) policyDetails.dismiss();
         if (privacyDialog != null) privacyDialog.dismiss();
         if (accessDialog != null) accessDialog.dismiss();
@@ -342,7 +360,7 @@ public final class MainActivity extends Activity {
         if (target == 0 && canRecalculate() && app.preview() != null
                 && !app.preview().plan().settings.equals(app.simulationSettings())) app.recalculatePreview();
         tab = target;
-        if (target != 2) { guidePermissions = false; pendingPermissionScroll = false; }
+        if (target != 2) pendingPermissionScroll = false;
         detailId = 0; pendingMode = null; render();
     }
 
@@ -418,7 +436,7 @@ public final class MainActivity extends Activity {
         switch (tab) {
             case 1 -> new RecordingsPage(this).show();
             case 2 -> {
-                View permissions = new SettingsPage(this).show(guidePermissions);
+                View permissions = new SettingsPage(this).show();
                 if (pendingPermissionScroll) scrollTarget = permissions;
             }
             default -> {
@@ -542,6 +560,10 @@ public final class MainActivity extends Activity {
     }
 
     private void launchIfReady() {
+        if (app.updates.required()) {
+            pendingMode = null;
+            return;
+        }
         boolean replay = RunService.REPLAY.equals(pendingMode);
         if (replay && (app.preview() == null || !app.preview().key().equals(pendingPreviewKey))) {
             pendingMode = null;
@@ -574,7 +596,7 @@ public final class MainActivity extends Activity {
 
     void requestAccess(Access item) {
         if (item.requestRuntime(this)) return;
-        if (pendingMode != null || item == Access.MOCK || item == Access.BATTERY
+        if (pendingMode != null || item == Access.MOCK || item == Access.BATTERY || item == Access.INSTALL
                 || (item == Access.OVERLAY && !item.granted(this))) explainSettings(item);
         else openAccessSettings(item);
     }

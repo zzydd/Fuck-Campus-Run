@@ -24,10 +24,13 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 public final class RunApp extends Application {
+    public static final class UpdateProvider extends androidx.core.content.FileProvider {}
+
     static final String SELECTED_TEMPLATE = "selected_template_v2";
     static final String PUBLISH_HZ = "publish_hz";
     private static final String PRIVACY_ACCEPTED = "privacy_accepted";
     private static final String FIRST_GUIDE_DONE = "first_permission_guide_done";
+    private static final String PERMISSION_GUIDE_VERSION = "permission_guide_version";
     static final String VARY_SPEED = "vary_speed", POSITION_NOISE = "position_noise", DEFORM_PATH = "deform_path";
     static final String START_DRIFT = "start_drift", END_DRIFT = "end_drift";
     static final String ROOT_MODE = "root_mode";
@@ -102,6 +105,7 @@ public final class RunApp extends Application {
     Runnable onReplayPosition;
     Runnable onTracksChanged;
     private final Executor fileIo = Executors.newSingleThreadExecutor();
+    final AppUpdates updates = new AppUpdates(this);
     final GoogleReplay googleReplay = new GoogleReplay(this);
     final HuaweiReplay huaweiReplay = new HuaweiReplay(this);
     boolean checkingRoot;
@@ -158,7 +162,14 @@ public final class RunApp extends Application {
 
     boolean firstGuideDone() { return preferences.getBoolean(FIRST_GUIDE_DONE, false); }
 
-    void completeFirstGuide() { preferences.edit().putBoolean(FIRST_GUIDE_DONE, true).apply(); }
+    boolean needsPermissionGuide() {
+        return !firstGuideDone() || preferences.getInt(PERMISSION_GUIDE_VERSION, 0) < BuildConfig.VERSION_CODE;
+    }
+
+    void completePermissionGuide() {
+        preferences.edit().putBoolean(FIRST_GUIDE_DONE, true)
+                .putInt(PERMISSION_GUIDE_VERSION, BuildConfig.VERSION_CODE).apply();
+    }
 
     private static final int[] APPEARANCE_MODES = {
             UiModeManager.MODE_NIGHT_AUTO,

@@ -20,6 +20,7 @@ import java.io.PrintWriter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.function.Consumer;
 
 //【回放通信】广播传递受签名权限保护的连接邀请，位置帧只通过 Binder 发给已订阅的进程。
@@ -48,14 +49,18 @@ final class ReplayLink {
     }
 
     static final class Publisher extends BroadcastReceiver {
+        private static final long SYSTEM_START_TIMEOUT_MS = 3000;
         private final Context context;
         private final boolean apps, system;
         private final Handler main = new Handler(Looper.getMainLooper(), this::receive);
+        private final Runnable onStateChanged;
+        private final Runnable startupTimeout = this::checkSystemStart;
         private final Messenger address = new Messenger(main);
         private final Map<IBinder, Peer> peers = new LinkedHashMap<>();
         private final int[] counts = new int[FRAMEWORK + 1];
         private Bundle latest;
         private boolean closed, failed;
+        private String systemWarning;
 
         private final class Peer implements IBinder.DeathRecipient {
             final Messenger target;
@@ -71,7 +76,13 @@ final class ReplayLink {
             }
 
             @Override public void binderDied() {
-                main.post(() -> peers.remove(target.getBinder(), this));
+                main.post(this::detach);
+            }
+
+            private void detach() {
+                if (!peers.remove(target.getBinder(), this) || lastDelivery == 0 || confirmed(framework)) return;
+                if (framework) setSystemWarning("系统层已断开，尚未重新确认位置发布");
+                else onStateChanged.run();
             }
 
             void transmit() {
@@ -80,21 +91,24 @@ final class ReplayLink {
                     if (receiving) {
                         send(target, address, SUSPEND, 0, null);
                         receiving = false;
+                        boolean acknowledged = lastDelivery > 0;
                         lastDelivery = 0;
+                        if (acknowledged && !confirmed(false)) onStateChanged.run();
                     }
                     return;
                 }
                 receiving = true;
                 if (!send(target, address, FRAME, 0, latest)) {
-                    peers.remove(target.getBinder());
+                    detach();
                 }
             }
         }
 
-        Publisher(Context context, boolean apps, boolean system) {
+        Publisher(Context context, boolean apps, boolean system, Runnable onStateChanged) {
             this.context = context;
             this.apps = apps;
             this.system = system;
+            this.onStateChanged = onStateChanged;
             if (apps) context.registerReceiver(this, new IntentFilter(REQUEST), Context.RECEIVER_EXPORTED);
             if (system) offer("android", true);
             if (apps) discover();
@@ -138,19 +152,66 @@ final class ReplayLink {
                     token.linkToDeath(peer, 0);
                 } catch (RemoteException e) { return true; }
                 peers.put(token, peer);
-                if (framework) failed = false;
+                if (framework) {
+                    failed = false;
+                    if (systemWarning != null) checkSystemStart();
+                }
                 if (latest != null) peer.transmit();
-            } else if (msg.what == DELIVERED && peer != null && msg.sendingUid == peer.uid) {
+            } else if (msg.what == DELIVERED && peer != null && peer.receiving && msg.sendingUid == peer.uid) {
                 int channel = msg.arg1;
                 if (peer.framework && channel == FAILURE) {
                     failed = true;
+                    peer.lastDelivery = 0;
+                    main.removeCallbacks(startupTimeout);
+                    setSystemWarning("系统层定位发布失败，请查看框架日志");
                 } else if (peer.framework ? channel == FRAMEWORK : channel >= ANDROID && channel <= BAIDU) {
+                    boolean first = peer.lastDelivery == 0 && !confirmed(peer.framework);
                     peer.lastDelivery = SystemClock.elapsedRealtime();
                     counts[channel]++;
+                    if (peer.framework && (first || systemWarning != null)) {
+                        failed = false;
+                        main.removeCallbacks(startupTimeout);
+                        systemWarning = null;
+                        onStateChanged.run();
+                    } else if (first) onStateChanged.run();
                 }
             }
             return true;
         }
+
+        private boolean confirmed(boolean framework) {
+            for (Peer peer : peers.values()) {
+                if (peer.framework == framework && peer.receiving && peer.lastDelivery > 0) return true;
+            }
+            return false;
+        }
+
+        boolean waitingForApp() { return apps && !confirmed(false); }
+        boolean waitingForSystem() { return system && (failed || !confirmed(true)); }
+
+        boolean startConfirmed() {
+            if (closed) return false;
+            return system ? !waitingForSystem() : !waitingForApp();
+        }
+
+        private void checkSystemStart() {
+            if (closed || failed || !waitingForSystem()) return;
+            for (Peer peer : peers.values()) {
+                if (peer.framework) {
+                    setSystemWarning("系统层已连接，尚未收到位置发布确认");
+                    return;
+                }
+            }
+            setSystemWarning("系统层未连接，请检查框架设置中的「系统框架」作用域");
+        }
+
+        private void setSystemWarning(String text) {
+            if (Objects.equals(text, systemWarning)) return;
+            systemWarning = text;
+            onStateChanged.run();
+        }
+
+        String systemWarning() { return systemWarning; }
 
         private boolean recent(boolean framework) {
             long now = SystemClock.elapsedRealtime();
@@ -169,11 +230,14 @@ final class ReplayLink {
 
         void publish(ReplayFrame frame) {
             if (!apps && !system) return;
+            if (system && latest == null) main.postDelayed(startupTimeout, SYSTEM_START_TIMEOUT_MS);
             latest = frame.encode();
             for (Peer p : new ArrayList<>(peers.values())) p.transmit();
         }
 
         void dump(PrintWriter out) {
+            out.println("appStart=" + (!apps ? "off" : waitingForApp() ? "pending" : "confirmed")
+                    + " systemStart=" + (!system ? "off" : failed ? "failed" : waitingForSystem() ? "pending" : "confirmed"));
             out.println("appLayer=" + apps + " systemLayer=" + system + " peers=" + peers.size()
                     + " android=" + counts[ANDROID] + " amap=" + counts[AMAP] + " baidu=" + counts[BAIDU]
                     + " frameworkPublished=" + counts[FRAMEWORK] + " frameworkFailed=" + failed);
@@ -183,6 +247,8 @@ final class ReplayLink {
 
         void close() {
             closed = true;
+            main.removeCallbacks(startupTimeout);
+            systemWarning = null;
             if (apps) context.unregisterReceiver(this);
             for (Peer p : peers.values()) {
                 send(p.target, address, STOP, 0, null);

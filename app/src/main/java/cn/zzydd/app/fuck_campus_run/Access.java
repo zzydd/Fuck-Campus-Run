@@ -21,7 +21,8 @@ enum Access {
     OVERLAY("悬浮窗", "在其他页面上控制回放"),
     MOCK("模拟定位", "在开发者选项中选择本应用"),
     NOTICE("通知", "可选，用于显示进行中的任务"),
-    BATTERY("电池优化", "可选，允许本应用在后台不受限制地运行");
+    BATTERY("电池优化", "可选，允许本应用在后台不受限制地运行"),
+    INSTALL("安装应用", "可选，用于安装本应用下载的更新包");
 
     final String title, explanation;
     Access(String title, String explanation) { this.title = title; this.explanation = explanation; }
@@ -35,6 +36,13 @@ enum Access {
                     AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), c.getPackageName()) == AppOpsManager.MODE_ALLOWED;
             case NOTICE -> c.getSystemService(android.app.NotificationManager.class).areNotificationsEnabled();
             case BATTERY -> c.getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(c.getPackageName());
+            case INSTALL -> {
+                try {
+                    yield c.getPackageManager().canRequestPackageInstalls();
+                } catch (SecurityException denied) {
+                    yield false;
+                }
+            }
         };
     }
 
@@ -76,7 +84,8 @@ enum Access {
         return switch (this) {
             case OVERLAY -> "需要悬浮窗权限";
             case MOCK -> "设置模拟位置应用";
-            case BATTERY -> "允许后台活动不受限制";
+            case BATTERY -> "允许后台活动";
+            case INSTALL -> "允许安装应用";
             default -> "开启" + title;
         };
     }
@@ -88,11 +97,15 @@ enum Access {
             case DEVICE -> "轨迹录入和回放需要系统定位服务。请在系统设置中打开「使用位置信息」后返回。";
             case LOCATION -> "请在本应用的系统权限设置中允许位置信息，并开启「使用精确位置」后返回。";
             case NOTICE -> "请在本应用的系统通知设置中开启「允许通知」后返回。";
-            case BATTERY -> "切换到其他应用后，省电策略可能中断录入或回放。\n\n请为「"
-                    + context.getString(R.string.app_name)
-                    + "」选择「无限制」「不限制后台活动」或「不优化」。如果打开的是应用列表，请先找到本应用。"
-                    + "\n\n此项可选，允许后台活动可能增加耗电。";
+            case INSTALL -> "允许本APP安装应用，以便用于自动更新。\n若系统提示风险，请阅读说明后同意即可。";
+            case BATTERY -> "若不开启，切换到其他应用时省电策略可能冻结进程导致模拟和录入中断。"
+                    + "转到设置页后请关闭「电池优化」或选择「无限制」";
         };
+    }
+
+    static Intent installSettings(Context context) {
+        return new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.fromParts("package", context.getPackageName(), null));
     }
 
     boolean openSettings(Activity a) {
@@ -111,6 +124,7 @@ enum Access {
         }
         Intent intent = switch (this) {
             case OVERLAY -> new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, uri);
+            case INSTALL -> installSettings(a);
             case DEVICE -> new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS);
             case MOCK -> new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
             case NOTICE -> new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, pkg);
